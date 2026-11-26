@@ -6,7 +6,7 @@
 create extension if not exists pgcrypto;
 
 -- ---------------------------------------------------------------------
--- Reference tables
+-- Referenace tables
 -- ---------------------------------------------------------------------
 
 create table if not exists locations (
@@ -858,3 +858,92 @@ language sql stable security definer set search_path = public as $$
     and exists (select 1 from users me where me.id = auth.uid() and me.status = 'approved')
   order by u.full_name;
 $$;
+
+-- ---------------------------------------------------------------------
+-- Countries, part three: the database enforces the split
+-- A user fixed to one country can only see and write that country's rows,
+-- even if they call the database directly. Run AFTER the part-two block,
+-- since it relies on those country columns. Safe to run again.
+-- ---------------------------------------------------------------------
+
+-- Who may see a country's rows. Same rule as the app: a user fixed to a
+-- country sees only it; an unfixed user sees both, except Viewers, who stay
+-- on Uganda. Pending or rejected users see nothing.
+create or replace function can_see_country(c text)
+returns boolean language sql stable security definer set search_path = public as $$
+  select exists (
+    select 1 from users u
+    where u.id = auth.uid() and u.status = 'approved'
+      and (u.country = c or (u.country is null and (u.role <> 'Viewer' or c = 'Uganda')))
+  );
+$$;
+
+-- Restrictive policies are ANDed with the existing ones, so they hold
+-- whatever the older policies are called (the live database has drifted
+-- from this file).
+drop policy if exists "Country scope" on shipments;
+create policy "Country scope" on shipments as restrictive for all to authenticated
+  using (can_see_country(country)) with check (can_see_country(country));
+
+drop policy if exists "Country scope" on stage_durations;
+create policy "Country scope" on stage_durations as restrictive for all to authenticated
+  using (can_see_country(country)) with check (can_see_country(country));
+
+drop policy if exists "Country scope" on container_stage_durations;
+create policy "Country scope" on container_stage_durations as restrictive for all to authenticated
+  using (can_see_country(country)) with check (can_see_country(country));
+
+drop policy if exists "Country scope" on planned_orders;
+create policy "Country scope" on planned_orders as restrictive for all to authenticated
+  using (can_see_country(country)) with check (can_see_country(country));
+
+drop policy if exists "Country scope" on chat_messages;
+create policy "Country scope" on chat_messages as restrictive for all to authenticated
+  using (can_see_country(country)) with check (can_see_country(country));
+
+drop policy if exists "Country scope" on chat_reads;
+create policy "Country scope" on chat_reads as restrictive for all to authenticated
+  using (can_see_country(country)) with check (can_see_country(country));
+
+drop policy if exists "Country scope" on chat_thread_reads;
+create policy "Country scope" on chat_thread_reads as restrictive for all to authenticated
+  using (can_see_country(country)) with check (can_see_country(country));
+
+-- Alerts: the "new user awaiting approval" alerts belong to no country (they
+-- are admin-only already), so they stay allowed.
+drop policy if exists "Country scope" on alerts;
+create policy "Country scope" on alerts as restrictive for all to authenticated
+  using (admin_only = true or can_see_country(country))
+  with check (admin_only = true or can_see_country(country));
+
+-- A user must not be able to change their own country, role or status — or
+-- the lock above could simply be undone from the browser. Only an Admin may.
+-- SQL run from the dashboard (no signed-in user) is still allowed.
+create or replace function guard_user_privileged_columns()
+returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  if auth.uid() is not null
+     and (new.country is distinct from old.country
+          or new.role is distinct from old.role
+          or new.status is distinct from old.status)
+     and not exists (select 1 from users a where a.id = auth.uid() and a.role = 'Admin' and a.status = 'approved')
+  then
+    raise exception 'Only an Admin can change a user''s country, role or status.' using errcode = '42501';
+  end if;
+  return new;
+end $$;
+
+drop trigger if exists trg_users_guard_privileged on users;
+create trigger trg_users_guard_privileged
+  before update on users for each row execute function guard_user_privileged_columns();
+
+-- To undo part three, run:
+--   drop policy if exists "Country scope" on shipments;
+--   drop policy if exists "Country scope" on stage_durations;
+--   drop policy if exists "Country scope" on container_stage_durations;
+--   drop policy if exists "Country scope" on planned_orders;
+--   drop policy if exists "Country scope" on chat_messages;
+--   drop policy if exists "Country scope" on chat_reads;
+--   drop policy if exists "Country scope" on chat_thread_reads;
+--   drop policy if exists "Country scope" on alerts;
+--   drop trigger if exists trg_users_guard_privileged on users;

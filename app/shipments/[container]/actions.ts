@@ -181,6 +181,12 @@ async function syncShipmentTracking({
       ? { lat: lastWaypoint.lat, lng: lastWaypoint.lng, label: lastWaypoint.name }
       : row?.position ?? undefined;
 
+    // The container list's "location" should say the same thing as the map
+    // dot. When there's no live position, the dot sits at the last confirmed
+    // stop, so the list shows that stop too — not the port the ship merely
+    // departed from, which is what the departure event reports.
+    const locationLabel = !hasRealPosition && lastWaypoint ? lastWaypoint.name : currentLocation;
+
     // Traqo's own ETA replaces the placeholder guess (order date + 28
     // days) set when the container was first added — that guess was
     // never meant to be final, just a starting point before real
@@ -224,7 +230,7 @@ async function syncShipmentTracking({
         milestones: milestonesWithReason,
         waypoints,
         current_status: delivered ? steps[steps.length - 1] : currentStatus,
-        current_location: delivered ? undefined : currentLocation || undefined,
+        current_location: delivered ? undefined : locationLabel || undefined,
         health: delivered ? "completed" : health,
         position,
         eta: realEta,
