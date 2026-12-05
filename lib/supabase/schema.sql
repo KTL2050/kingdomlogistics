@@ -683,7 +683,7 @@ begin
       ) order by s.country, s.shipment_number)
       from shipments s
       where s.health in ('not_started', 'on_time', 'delayed')
-         or (s.health = 'completed' and s.updated_at >= now() - interval '2 days')
+         or (s.health = 'completed' and s.updated_at >= now() - interval '7 days')
     ), '[]'::jsonb),
     'alerts', coalesce((
       select jsonb_agg((
@@ -697,7 +697,7 @@ begin
       where a.acknowledged = false
     ), '[]'::jsonb),
     -- A Logistics Manager's update (or a note added later) carries
-    -- manager_note_at; acknowledged or not, the last 5 days cover a weekend.
+    -- manager_note_at; acknowledged or not, the last 8 days cover a weekly run.
     'updates', coalesce((
       select jsonb_agg((
         select jsonb_object_agg(e.key, e.value)
@@ -710,7 +710,7 @@ begin
       ) order by a.manager_note_at)
       from alerts a
       where (to_jsonb(a)->>'manager_note_at') is not null
-        and (to_jsonb(a)->>'manager_note_at')::timestamptz >= now() - interval '5 days'
+        and (to_jsonb(a)->>'manager_note_at')::timestamptz >= now() - interval '8 days'
     ), '[]'::jsonb)
   );
 end;
@@ -947,3 +947,102 @@ create trigger trg_users_guard_privileged
 --   drop policy if exists "Country scope" on chat_thread_reads;
 --   drop policy if exists "Country scope" on alerts;
 --   drop trigger if exists trg_users_guard_privileged on users;
+
+-- ---------------------------------------------------------------------
+-- Daily refresh: failure alert
+-- A function, because the robot account can't read admin-only alerts, so it
+-- couldn't check for duplicates itself. Safe to run again.
+-- ---------------------------------------------------------------------
+
+create or replace function raise_refresh_failure_alert(p_container text, p_country text, p_message text)
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  if not exists (
+    select 1 from alerts
+    where admin_only and not acknowledged and shipment_number = p_container
+      and country = p_country and title like 'Daily refresh couldn''t update%'
+  ) then
+    insert into alerts (severity, country, shipment_number, title, description, acknowledged, admin_only)
+    values ('warning', p_country, p_container, 'Daily refresh couldn''t update ' || p_container,
+            p_message, false, true);
+  end if;
+end $$;
+
+revoke all on function raise_refresh_failure_alert(text, text, text) from public, anon;
+grant execute on function raise_refresh_failure_alert(text, text, text) to authenticated;
+
+-- ---------------------------------------------------------------------
+-- Daily refresh, run by Supabase itself (pg_cron + pg_net)
+-- At 05:00 and 11:00 UTC (8:00 AM and 2:00 PM East Africa Time) every active
+-- container goes onto a waiting list; every minute one container is taken off
+-- the list and the site's locked route (/api/cron/refresh) is asked to
+-- refresh it. One at a time keeps each call short and is gentle on Traqo.
+--
+-- Before this works, store the same secret the site holds (CRON_SECRET) and
+-- the site address in Vault — run once, with your own values, and then delete
+-- that query from the SQL Editor so the secret isn't left in its history:
+--   select vault.create_secret('<the same CRON_SECRET value>', 'tracker_cron_secret');
+--   select vault.create_secret('https://ctrakr.com', 'tracker_site_url');
+-- Safe to run this block again.
+-- ---------------------------------------------------------------------
+
+create extension if not exists pg_cron;
+create extension if not exists pg_net;
+
+-- The waiting list. No policies and no access for the app: only the database uses it.
+create table if not exists refresh_queue (
+  shipment_id uuid primary key,
+  queued_at timestamptz not null default now()
+);
+alter table refresh_queue enable row level security;
+revoke all on refresh_queue from anon, authenticated;
+
+-- Job 1: queue every active container (what the Refresh button refreshes today).
+create or replace function enqueue_daily_refresh()
+returns void language sql security definer set search_path = public as $$
+  insert into refresh_queue (shipment_id)
+  select id from shipments
+  where health in ('on_time', 'delayed') and tracking_reference is not null
+  on conflict do nothing;
+$$;
+
+-- Job 2: take one container off the list and ask the site to refresh it.
+create or replace function send_next_refresh()
+returns void language plpgsql security definer set search_path = public, extensions as $$
+declare
+  v_id uuid;
+  v_secret text;
+  v_url text;
+begin
+  delete from refresh_queue
+  where shipment_id = (
+    select shipment_id from refresh_queue order by queued_at, shipment_id limit 1 for update skip locked
+  )
+  returning shipment_id into v_id;
+  if v_id is null then return; end if;
+
+  select decrypted_secret into v_secret from vault.decrypted_secrets where name = 'tracker_cron_secret';
+  select decrypted_secret into v_url from vault.decrypted_secrets where name = 'tracker_site_url';
+  if v_secret is null or v_url is null then
+    raise warning 'Daily refresh: the secret or the site address is missing from Vault.';
+    return;
+  end if;
+
+  perform net.http_post(
+    url := v_url || '/api/cron/refresh',
+    headers := jsonb_build_object('Content-Type', 'application/json', 'x-cron-secret', v_secret),
+    body := jsonb_build_object('shipmentId', v_id),
+    timeout_milliseconds := 30000
+  );
+end $$;
+
+revoke all on function enqueue_daily_refresh() from public, anon, authenticated;
+revoke all on function send_next_refresh() from public, anon, authenticated;
+
+-- The timers (UTC): 05:00 and 11:00 UTC = 8:00 AM and 2:00 PM East Africa Time.
+select cron.schedule('tracker-enqueue-refresh', '0 5,11 * * *', 'select public.enqueue_daily_refresh()');
+select cron.schedule('tracker-send-refresh', '* * * * *', 'select public.send_next_refresh()');
+
+-- To stop it:
+--   select cron.unschedule('tracker-enqueue-refresh');
+--   select cron.unschedule('tracker-send-refresh');
