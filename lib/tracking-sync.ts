@@ -1,5 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { trackByContainer, trackByBillOfLading, TraqoError } from "@/lib/traqo/client";
+import { trackByContainer, trackByBillOfLading, getStoredShipment, TraqoError } from "@/lib/traqo/client";
 import { applyTraqoEventsToMilestones } from "@/lib/traqo/mapping";
 import { getRouteStepsForContainer } from "@/lib/mock-data";
 import { computePlannedDates } from "@/lib/planning";
@@ -83,10 +83,16 @@ export async function syncShipmentTracking(
     // same code can exist in both countries.
     const country: Country = (current?.country as Country | null) ?? "Uganda";
 
-    const result =
-      referenceType === "container"
-        ? await trackByContainer(reference, country)
-        : await trackByBillOfLading(reference, country);
+    // Stored data first: instant and free. Only a reference this Traqo
+    // account doesn't track yet (404) needs the slow live carrier lookup.
+    const result = await getStoredShipment(reference, country).catch((e) => {
+      if (e instanceof TraqoError && e.status === 404) {
+        return referenceType === "container"
+          ? trackByContainer(reference, country)
+          : trackByBillOfLading(reference, country);
+      }
+      throw e;
+    });
 
     const { data: row } = await supabase
       .from("shipments")

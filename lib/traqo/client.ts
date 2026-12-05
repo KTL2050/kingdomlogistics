@@ -65,7 +65,7 @@ function keyFor(country: Country): string | undefined {
   return process.env.TRAQO_API_KEY;
 }
 
-async function traqoFetch(path: string, country: Country): Promise<TraqoResponse> {
+async function traqoFetch<T = TraqoResponse>(path: string, country: Country, timeoutMs = 70000): Promise<T> {
   const key = keyFor(country);
   const base = key
     ? "https://traqocontainer.com/api/v1"
@@ -75,13 +75,13 @@ async function traqoFetch(path: string, country: Country): Promise<TraqoResponse
     res = await fetch(`${base}${path}`, {
       headers: key ? { Authorization: `Bearer ${key}` } : {},
       cache: "no-store",
-      signal: AbortSignal.timeout(20000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
   } catch {
     throw new TraqoError("The tracking service didn't answer in time — try again in a minute.", 504);
   }
 
-  let json: TraqoResponse & { message?: string };
+  let json: T & { success?: boolean; message?: string };
   try {
     json = await res.json();
   } catch {
@@ -127,4 +127,30 @@ export function trackByContainer(containerNumber: string, country: Country): Pro
 
 export function trackByBillOfLading(blNumber: string, country: Country): Promise<TraqoResponse> {
   return traqoFetch(`/bl/${encodeURIComponent(blNumber)}`, country);
+}
+
+/**
+ * Reads a shipment this Traqo account already tracks, from Traqo's stored
+ * data: it never calls the carrier and never uses a slot, so it answers in
+ * about a second (Traqo re-syncs it on its own every 12h, 4h near arrival).
+ * Takes the container or BL number. Throws a 404 TraqoError when the
+ * account doesn't track it yet, so the caller can fall back to a live lookup.
+ */
+export async function getStoredShipment(reference: string, country: Country): Promise<TraqoResponse> {
+  const json = await traqoFetch<{
+    data: Omit<TraqoContainerData, "events_table" | "latitude" | "longitude" | "last_updated_at"> & { last_synced_at?: string };
+    document?: { events_table?: TraqoEvent[]; latitude?: number | null; longitude?: number | null };
+  }>(`/shipments/${encodeURIComponent(reference)}?include=full`, country, 15000);
+  return {
+    success: true,
+    mode: "stored",
+    data: {
+      ...json.data,
+      closed_at: json.data.closed_at ?? null,
+      last_updated_at: json.data.last_synced_at ?? "",
+      latitude: json.document?.latitude ?? null,
+      longitude: json.document?.longitude ?? null,
+      events_table: json.document?.events_table ?? [],
+    },
+  };
 }
