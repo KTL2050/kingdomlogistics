@@ -3,7 +3,9 @@ import { ShipmentRow } from "@/components/dashboard/ShipmentRow";
 import type { Shipment } from "@/types";
 
 export function ShipmentStatusPanel({ shipments }: { shipments: Shipment[] }) {
-  const visible = shipments.slice(0, 5);
+  // Completed containers drop off the dashboard list — they stay on the
+  // Shipments page (and the link below still counts every container).
+  const visible = shipments.filter((s) => s.health !== "completed").slice(0, 5);
 
   return (
     <div className="flex h-full flex-col rounded-xl border border-border bg-surface">
@@ -23,6 +25,9 @@ export function ShipmentStatusPanel({ shipments }: { shipments: Shipment[] }) {
         {visible.map((s) => (
           <ShipmentRow key={s.id} shipment={s} />
         ))}
+        {visible.length === 0 && (
+          <p className="py-10 text-center text-sm text-text-tertiary">No containers on the way.</p>
+        )}
       </div>
 
       <div className="border-t border-border px-4 py-2.5 text-center">

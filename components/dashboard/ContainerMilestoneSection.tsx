@@ -10,7 +10,9 @@ import type { Shipment } from "@/types";
 const TABS = ["All", "On Time", "Delayed", "In Transit", "Completed"] as const;
 
 function matchesTab(shipment: Shipment, tab: (typeof TABS)[number]) {
-  if (tab === "All") return true;
+  // "All" means all containers still on the way — completed ones are
+  // only shown under the Completed tab.
+  if (tab === "All") return shipment.health !== "completed";
   if (tab === "On Time") return shipment.health === "on_time";
   if (tab === "Delayed") return shipment.health === "delayed";
   if (tab === "Completed") return shipment.health === "completed";
