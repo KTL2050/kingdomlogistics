@@ -7,18 +7,28 @@ import { refreshActiveTracking } from "@/app/shipments/[container]/actions";
 export function RefreshActiveButton() {
   const [loading, setLoading] = useState(false);
   const [summary, setSummary] = useState<string | null>(null);
+  const [errors, setErrors] = useState<string[]>([]);
 
   async function handleClick() {
     setLoading(true);
     setSummary(null);
-    const result = await refreshActiveTracking();
-    setLoading(false);
+    setErrors([]);
+    let result;
+    try {
+      result = await refreshActiveTracking();
+    } catch {
+      setSummary("The refresh didn't finish — try again in a minute.");
+      return;
+    } finally {
+      setLoading(false);
+    }
     if (result.attempted === 0) {
       setSummary("No active containers with tracking set up.");
     } else if (result.failed === 0) {
       setSummary(`Refreshed ${result.refreshed} of ${result.attempted}.`);
     } else {
       setSummary(`Refreshed ${result.refreshed} of ${result.attempted} — ${result.failed} failed.`);
+      setErrors(result.errors);
     }
   }
 
@@ -33,6 +43,9 @@ export function RefreshActiveButton() {
         Refresh status
       </button>
       {summary && <p className="px-3 pb-1.5 text-[11px] text-text-tertiary">{summary}</p>}
+      {errors.map((e) => (
+        <p key={e} className="px-3 pb-1 text-[11px] text-danger">{e}</p>
+      ))}
     </div>
   );
 }

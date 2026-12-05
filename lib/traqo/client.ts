@@ -70,10 +70,16 @@ async function traqoFetch(path: string, country: Country): Promise<TraqoResponse
   const base = key
     ? "https://traqocontainer.com/api/v1"
     : "https://traqocontainer.com/api/v1/sandbox";
-  const res = await fetch(`${base}${path}`, {
-    headers: key ? { Authorization: `Bearer ${key}` } : {},
-    cache: "no-store",
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${base}${path}`, {
+      headers: key ? { Authorization: `Bearer ${key}` } : {},
+      cache: "no-store",
+      signal: AbortSignal.timeout(20000),
+    });
+  } catch {
+    throw new TraqoError("The tracking service didn't answer in time — try again in a minute.", 504);
+  }
 
   let json: TraqoResponse & { message?: string };
   try {
