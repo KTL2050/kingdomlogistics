@@ -137,7 +137,15 @@ export function applyTraqoEventsToMilestones(
   );
   // Once fully discharged/gated-out at Mombasa specifically, that step
   // counts as done — the manager takes it from there manually.
-  const currentIndex = fullyDischarged && reachedIndex === mombasaIndex ? reachedIndex + 1 : reachedIndex;
+  const carrierIndex = fullyDischarged && reachedIndex === mombasaIndex ? reachedIndex + 1 : reachedIndex;
+  // A refresh never moves a container backwards: a stage already reached
+  // (often entered by hand, like Mombasa Port) stays reached even when the
+  // carrier's data lags behind.
+  const existingIndex = existingMilestones.reduce(
+    (f, m, i) => (m.actualDate || m.status === "current" || m.status === "completed" || m.status === "delayed" ? i : f),
+    -1
+  );
+  const currentIndex = Math.max(carrierIndex, existingIndex);
 
   let newDelay: DelayedStage | null = null;
 
@@ -234,7 +242,7 @@ export function applyTraqoEventsToMilestones(
   return {
     milestones,
     currentStatus: activeStep?.name ?? steps[reachedIndex],
-    currentLocation: latestEvent.location,
+    currentLocation: existingIndex > carrierIndex ? "" : latestEvent.location,
     health: anyMilestoneDelayed || isDelayed ? "delayed" : "on_time",
     newDelay,
   };
